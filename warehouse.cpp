@@ -65,8 +65,9 @@ QVector<SupplyRequest> Warehouse::requestSupplies(int day, std::mt19937 &random)
         for (const SupplyRequest &request : supplyRequests_) {
             if (!request.received && request.medicineId == item.id) incoming += request.quantity;
         }
-        const int projected = available(item.id, QDate()) + incoming;
-        if (projected >= item.reorderThreshold) continue;
+        const int current = available(item.id, QDate());
+        if (current >= item.reorderThreshold) continue;
+        const int projected = current + incoming;
         const int quantity = item.targetStock - projected;
         if (quantity <= 0) continue;
         SupplyRequest request;
@@ -149,6 +150,17 @@ QVector<StockStatus> Warehouse::stock(const QDate &date) const
             }
         }
         result.push_back(status);
+    }
+    return result;
+}
+
+QVector<StockBatch> Warehouse::batches(const QDate &date) const
+{
+    QVector<StockBatch> result;
+    for (const Medicine &item : medicines_) {
+        for (const StockBatch &batch : batches_.value(item.id)) {
+            if (batch.quantity > 0 && batch.expiresOn >= date) result.push_back(batch);
+        }
     }
     return result;
 }

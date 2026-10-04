@@ -33,7 +33,7 @@ void SimulationEngine::allocateAndPrice(Order *order, const QDate &date)
 
 Order SimulationEngine::makePlannedOrder(int day, const QDate &date,
                                          const Customer &customer,
-                                         const RegularPurchase &purchase)
+                                         const QVector<RegularPurchase> &purchases)
 {
     Order order;
     order.id = nextOrderId_++;
@@ -46,7 +46,16 @@ Order SimulationEngine::makePlannedOrder(int day, const QDate &date,
     order.address = customer.address;
     order.discountCard = customer.discountCard;
     order.regularCustomer = true;
-    order.lines.push_back({purchase.medicineId, purchase.quantity, {}});
+    QHash<int, int> lineByMedicine;
+    for (const RegularPurchase &purchase : purchases) {
+        const auto line = lineByMedicine.constFind(purchase.medicineId);
+        if (line == lineByMedicine.cend()) {
+            lineByMedicine.insert(purchase.medicineId, order.lines.size());
+            order.lines.push_back({purchase.medicineId, purchase.quantity, {}});
+        } else {
+            order.lines[line.value()].requestedQuantity += purchase.quantity;
+        }
+    }
     allocateAndPrice(&order, date);
     return order;
 }
@@ -96,9 +105,9 @@ bool SimulationEngine::makeRandomOrder(int day, const QDate &date, Order *order)
                 weights.push_back(0);
                 continue;
             }
-            const int available = warehouse_.available(item.id, date.addDays(1));
             const int reduced = warehouse_.discountedAvailable(item.id, date, date.addDays(1));
-            weights.push_back(available + 2.0 * reduced);
+            // Demand exists even when this medicine is out of stock.
+            weights.push_back(reduced > 0 ? 3.0 : 1.0);
         }
         bool any = false;
         for (double weight : weights) any = any || weight > 0;
@@ -110,7 +119,6 @@ bool SimulationEngine::makeRandomOrder(int day, const QDate &date, Order *order)
     }
     if (result.lines.isEmpty()) return false;
     allocateAndPrice(&result, date);
-    if (result.fulfilledQuantity() == 0) return false;
     *order = result;
     return true;
 }
@@ -130,6 +138,9 @@ bool SimulationEngine::stepDay(QString *error)
         setError(error, QStringLiteral("Период моделирования уже завершён"));
         return false;
     }
+
+    // A failed day must not expose orders or stock changes that were never committed.
+    const SimulationEngine beforeDay = *this;
 
     const int dayNumber = nextDay_;
     const QDate date = settings_.startDate.addDays(dayNumber - 1);
@@ -156,20 +167,24 @@ bool SimulationEngine::stepDay(QString *error)
 
     if (dayNumber < settings_.days) {
         for (const Customer &customer : customers_) {
+            QVector<RegularPurchase> duePurchases;
             for (const RegularPurchase &purchase : customer.regularPurchases) {
                 if (dayNumber < purchase.firstDay ||
                     (dayNumber - purchase.firstDay) % purchase.everyDays != 0) continue;
-                Order order = makePlannedOrder(dayNumber, date, customer, purchase);
-                day.acceptedOrderIds.push_back(order.id);
-                if (order.fulfilledQuantity() > 0) pendingOrderIds_.push_back(order.id);
-                orders_.push_back(order);
+                duePurchases.push_back(purchase);
             }
+            if (duePurchases.isEmpty()) continue;
+            Order order = makePlannedOrder(dayNumber, date, customer, duePurchases);
+            day.acceptedOrderIds.push_back(order.id);
+            if (order.fulfilledQuantity() > 0) pendingOrderIds_.push_back(order.id);
+            orders_.push_back(order);
         }
         const int maximum = 15 * settings_.couriers;
         if (pendingOrderIds_.size() > maximum) {
-            failed_ = true;
             setError(error, QStringLiteral("День %1: плановых доставок больше %2; курьеры не справятся")
                             .arg(dayNumber + 1).arg(maximum));
+            *this = beforeDay;
+            failed_ = true;
             return false;
         }
 
@@ -180,17 +195,36 @@ bool SimulationEngine::stepDay(QString *error)
         std::binomial_distribution<int> extraOrders(8 * settings_.couriers, probability);
         const int desired = std::max(static_cast<int>(pendingOrderIds_.size()),
                                      7 * settings_.couriers + extraOrders(random_));
+        int generatedOrders = 0;
+        const int attemptLimit = std::max(1000, desired * 100);
         while (pendingOrderIds_.size() < desired) {
-            Order order;
-            if (!makeRandomOrder(dayNumber, date, &order)) {
-                failed_ = true;
+            bool stockAvailable = false;
+            for (const Medicine &item : initialMedicines_) {
+                if (warehouse_.available(item.id, date.addDays(1)) > 0) {
+                    stockAvailable = true;
+                    break;
+                }
+            }
+            if (!stockAvailable || generatedOrders >= attemptLimit) {
                 setError(error, QStringLiteral("День %1: на складе недостаточно пригодных лекарств "
                                                "для нормы %2 доставок")
                                 .arg(dayNumber + 1).arg(desired));
+                *this = beforeDay;
+                failed_ = true;
+                return false;
+            }
+            ++generatedOrders;
+            Order order;
+            if (!makeRandomOrder(dayNumber, date, &order)) {
+                setError(error, QStringLiteral("День %1: на складе недостаточно пригодных лекарств "
+                                               "для нормы %2 доставок")
+                                .arg(dayNumber + 1).arg(desired));
+                *this = beforeDay;
+                failed_ = true;
                 return false;
             }
             day.acceptedOrderIds.push_back(order.id);
-            pendingOrderIds_.push_back(order.id);
+            if (order.fulfilledQuantity() > 0) pendingOrderIds_.push_back(order.id);
             orders_.push_back(order);
         }
     }

@@ -1,6 +1,9 @@
 #include "simulationengine.h"
 
 #include <QCoreApplication>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -136,6 +139,66 @@ static void testWarehouse()
           QStringLiteral("Поставка должна прийти в заявленный день"));
 }
 
+static void testReorderWithStockBelowThresholdAndGoodsInTransit()
+{
+    Medicine item;
+    item.id = 1;
+    item.wholesalePriceKopecks = 10000;
+    item.reorderThreshold = 3;
+    item.targetStock = 5;
+    Warehouse warehouse;
+    warehouse.reset({item}, {{1, {{1, 2, QDate(2027, 1, 1)}}}});
+    std::mt19937 random(7);
+    const QVector<SupplyRequest> first = warehouse.requestSupplies(1, random);
+    check(first.size() == 1 && first[0].quantity == 3,
+          QStringLiteral("При остатке 2 сначала заказываются 3 упаковки"));
+    warehouse.allocate(1, 2, QDate(2026, 10, 4), QDate(2026, 10, 5), 25);
+    check(warehouse.available(1, QDate(2026, 10, 5)) == 0,
+          QStringLiteral("Текущий остаток должен стать нулевым"));
+    const QVector<SupplyRequest> second = warehouse.requestSupplies(2, random);
+    check(second.size() == 1 && second[0].quantity == 2,
+          QStringLiteral("При остатке 0 и трёх упаковках в пути нужна заявка ещё на 2"));
+    check(warehouse.requestSupplies(2, random).isEmpty(),
+          QStringLiteral("После заявки до цели повторная заявка не нужна"));
+}
+
+static void testRandomDemandForUnavailableMedicine()
+{
+    QJsonObject config = validConfig();
+    QJsonArray medicines = config.value(QStringLiteral("medicines")).toArray();
+    for (int i = 0; i < 5; ++i) {
+        QJsonObject medicine = medicines[i].toObject();
+        medicine.insert(QStringLiteral("batches"), QJsonArray());
+        medicines[i] = medicine;
+    }
+    config.insert(QStringLiteral("medicines"), medicines);
+    SimulationEngine engine;
+    QString error;
+    check(engine.loadFromJson(asBytes(config), &error) && engine.runAll(&error), error);
+    bool missingLine = false;
+    bool entirelyUnfulfilled = false;
+    for (const Order &order : engine.orders()) {
+        if (order.channel == OrderChannel::Planned) continue;
+        for (const OrderLine &line : order.lines) {
+            if (line.medicineId <= 5 && line.requestedQuantity > 0 &&
+                line.fulfilledQuantity() == 0) missingLine = true;
+        }
+        if (order.fulfilledQuantity() == 0) {
+            entirelyUnfulfilled = true;
+            check(order.courierId == 0,
+                  QStringLiteral("Пустой заказ не должен назначаться курьеру"));
+        }
+    }
+    check(missingLine && entirelyUnfulfilled,
+          QStringLiteral("Случайный спрос на отсутствующие лекарства должен сохраняться"));
+    for (int day = 1; day < engine.days().size(); ++day) {
+        for (int load : engine.days()[day].courierLoads) {
+            check(load >= 7 && load <= 15,
+                  QStringLiteral("Невыполненный спрос не должен нарушать норму доставок"));
+        }
+    }
+}
+
 static void testRunAndOptimization()
 {
     SimulationEngine engine;
@@ -190,6 +253,8 @@ static void testRunAndOptimization()
     check(optimum.cardDiscountPercent == 0 && optimum.evaluatedCombinations == 210 &&
               optimum.feasibleCombinations > 0 && optimum.minimumCouriers >= 3,
           QStringLiteral("Автоматический перебор параметров"));
+    check(engine.resultToJson() == result,
+          QStringLiteral("Подбор параметров не должен менять текущий запуск"));
 }
 
 static void testInsufficientStock()
@@ -207,6 +272,103 @@ static void testInsufficientStock()
     check(engine.loadFromJson(asBytes(object), &error), error);
     check(!engine.runAll(&error) && error.contains(QStringLiteral("недостаточно")),
           QStringLiteral("Пустой склад должен давать явную ошибку"));
+    check(engine.resultToJson().value(QStringLiteral("failed")).toBool() &&
+              engine.nextDay() == 1 && engine.days().isEmpty() && engine.orders().isEmpty(),
+          QStringLiteral("После ошибки день не должен оставлять частичные результаты"));
+}
+
+static void testPlannedPurchasesAsOneOrder()
+{
+    QJsonObject config = validConfig(true);
+    QJsonArray customers = config.value(QStringLiteral("customers")).toArray();
+    QJsonObject customer = customers[0].toObject();
+    QJsonArray purchases = customer.value(QStringLiteral("regularPurchases")).toArray();
+    purchases.append(QJsonObject{{QStringLiteral("medicineId"), 2},
+                                 {QStringLiteral("quantity"), 3},
+                                 {QStringLiteral("everyDays"), 7},
+                                 {QStringLiteral("firstDay"), 1}});
+    purchases.append(QJsonObject{{QStringLiteral("medicineId"), 1},
+                                 {QStringLiteral("quantity"), 1},
+                                 {QStringLiteral("everyDays"), 7},
+                                 {QStringLiteral("firstDay"), 1}});
+    customer.insert(QStringLiteral("regularPurchases"), purchases);
+    customers[0] = customer;
+    config.insert(QStringLiteral("customers"), customers);
+
+    SimulationEngine engine;
+    QString error;
+    check(engine.loadFromJson(asBytes(config), &error) && engine.stepDay(&error), error);
+    int plannedCount = 0;
+    for (const Order &order : engine.orders()) {
+        if (order.channel != OrderChannel::Planned) continue;
+        ++plannedCount;
+        check(order.lines.size() == 2 &&
+                  order.lines[0].requestedQuantity == 3 &&
+                  order.lines[1].requestedQuantity == 3 &&
+                  order.discountPercent == 9,
+              QStringLiteral("Покупки одного клиента объединяются в один заказ"));
+    }
+    check(plannedCount == 1, QStringLiteral("Один покупатель получает одну плановую доставку в день"));
+}
+
+static void testFailedDayRestoresStock()
+{
+    QJsonObject config = validConfig();
+    QJsonArray medicines = config.value(QStringLiteral("medicines")).toArray();
+    for (int i = 0; i < medicines.size(); ++i) {
+        QJsonObject medicine = medicines[i].toObject();
+        medicine.insert(QStringLiteral("batches"), QJsonArray{QJsonObject{
+            {QStringLiteral("quantity"), 1},
+            {QStringLiteral("expiresOn"), QStringLiteral("2028-12-31")}
+        }});
+        medicines[i] = medicine;
+    }
+    config.insert(QStringLiteral("medicines"), medicines);
+    SimulationEngine engine;
+    QString error;
+    check(engine.loadFromJson(asBytes(config), &error), error);
+    const QJsonArray before = engine.resultToJson().value(QStringLiteral("currentStock")).toArray();
+    check(!engine.stepDay(&error) && error.contains(QStringLiteral("недостаточно")),
+          QStringLiteral("Остатка 15 упаковок недостаточно для 21 доставки"));
+    const QJsonObject after = engine.resultToJson();
+    check(after.value(QStringLiteral("currentStock")).toArray() == before &&
+              after.value(QStringLiteral("orders")).toArray().isEmpty() &&
+              after.value(QStringLiteral("days")).toArray().isEmpty() &&
+              after.value(QStringLiteral("failed")).toBool(),
+          QStringLiteral("Неуспешный шаг обязан восстановить запас и список заказов"));
+}
+
+static void testTooManyPlannedDeliveries()
+{
+    QJsonObject config = validConfig();
+    QJsonArray customers;
+    for (int id = 1; id <= 46; ++id) {
+        customers.append(QJsonObject{
+            {QStringLiteral("id"), id},
+            {QStringLiteral("surname"), QStringLiteral("Покупатель %1").arg(id)},
+            {QStringLiteral("phone"), QStringLiteral("+7999%1").arg(id)},
+            {QStringLiteral("address"), QStringLiteral("Москва")},
+            {QStringLiteral("regularPurchases"), QJsonArray{QJsonObject{
+                {QStringLiteral("medicineId"), 1},
+                {QStringLiteral("quantity"), 1},
+                {QStringLiteral("everyDays"), 7},
+                {QStringLiteral("firstDay"), 1}
+            }}}
+        });
+    }
+    config.insert(QStringLiteral("customers"), customers);
+    SimulationEngine engine;
+    QString error;
+    check(engine.loadFromJson(asBytes(config), &error), error);
+    const QJsonArray initialStock = engine.resultToJson()
+                                        .value(QStringLiteral("currentStock")).toArray();
+    check(!engine.stepDay(&error) && error.contains(QStringLiteral("плановых доставок")),
+          QStringLiteral("46 плановых доставок превышают предел трёх курьеров"));
+    const QJsonObject state = engine.resultToJson();
+    check(state.value(QStringLiteral("currentStock")).toArray() == initialStock &&
+              state.value(QStringLiteral("orders")).toArray().isEmpty() &&
+              state.value(QStringLiteral("failed")).toBool(),
+          QStringLiteral("При превышении плана склад и заказы тоже откатываются"));
 }
 
 static void testMarkupAndExpiryBoundary()
@@ -274,15 +436,103 @@ static void testPartialOrder()
           QStringLiteral("Частичный заказ должен попадать в сводку"));
 }
 
+static void testDocumentedExample()
+{
+    const QString path = QFileInfo(QString::fromUtf8(__FILE__)).absoluteDir()
+                             .filePath(QStringLiteral("../examples/sample_config.json"));
+    QFile file(path);
+    check(file.open(QIODevice::ReadOnly),
+          QStringLiteral("Документированный пример JSON должен существовать"));
+    SimulationEngine engine;
+    QString error;
+    check(engine.loadFromJson(file.readAll(), &error), error);
+    const QJsonObject initial = engine.resultToJson();
+    check(initial.value(QStringLiteral("currentStock")).toArray().size() == 15 &&
+              initial.value(QStringLiteral("currentBatches")).toArray().size() == 15,
+          QStringLiteral("Пример должен давать 15 лекарств и показывать их партии"));
+    check(engine.stepDay(&error) && engine.nextDay() == 2 &&
+              engine.days().first().deliveredOrderIds.isEmpty(),
+          QStringLiteral("Фронтенд должен иметь возможность пройти первый день отдельно"));
+    check(engine.runAll(&error) && engine.isFinished(), error);
+}
+
+static void testLargeMoneyKeepsKopecks()
+{
+    QJsonObject config = validConfig();
+    QJsonArray medicines = config.value(QStringLiteral("medicines")).toArray();
+    QJsonObject first = medicines[0].toObject();
+    first.insert(QStringLiteral("wholesalePriceKopecks"), 999999999);
+    QJsonArray batches = first.value(QStringLiteral("batches")).toArray();
+    for (int i = 0; i < 10; ++i) {
+        batches.append(QJsonObject{{QStringLiteral("quantity"), 1000000},
+                                   {QStringLiteral("expiresOn"), QStringLiteral("2026-10-01")}});
+    }
+    batches.append(QJsonObject{{QStringLiteral("quantity"), 1},
+                               {QStringLiteral("expiresOn"), QStringLiteral("2026-10-01")}});
+    first.insert(QStringLiteral("batches"), batches);
+    medicines[0] = first;
+    config.insert(QStringLiteral("medicines"), medicines);
+    SimulationEngine engine;
+    QString error;
+    check(engine.loadFromJson(asBytes(config), &error) && engine.stepDay(&error), error);
+    const qint64 expected = qint64(10000001) * 999999999;
+    check(engine.writeOffKopecks() == expected,
+          QStringLiteral("Стоимость большого списания должна считаться в целых копейках"));
+    const QByteArray exported = QJsonDocument(engine.resultToJson()).toJson(QJsonDocument::Compact);
+    const QJsonObject parsed = QJsonDocument::fromJson(exported).object();
+    check(parsed.value(QStringLiteral("summary")).toObject()
+              .value(QStringLiteral("writeOffKopecks")).toInteger() == expected,
+          QStringLiteral("JSON должен сохранять большие целые суммы без округления"));
+}
+
+static void testMaximumConfiguration()
+{
+    QJsonObject config = validConfig();
+    config.insert(QStringLiteral("days"), 25);
+    config.insert(QStringLiteral("couriers"), 9);
+    QJsonArray medicines = config.value(QStringLiteral("medicines")).toArray();
+    for (int id = 1; id <= 35; ++id) {
+        QJsonObject medicine = medicines[(id - 1) % 15].toObject();
+        medicine.insert(QStringLiteral("id"), id);
+        medicine.insert(QStringLiteral("name"), QStringLiteral("Лекарство %1").arg(id));
+        medicine.insert(QStringLiteral("batches"), QJsonArray{QJsonObject{
+            {QStringLiteral("quantity"), 100000},
+            {QStringLiteral("expiresOn"), QStringLiteral("2028-12-31")}
+        }});
+        if (id <= 15) medicines[id - 1] = medicine;
+        else medicines.append(medicine);
+    }
+    config.insert(QStringLiteral("medicines"), medicines);
+    SimulationEngine engine;
+    QString error;
+    check(engine.loadFromJson(asBytes(config), &error) && engine.runAll(&error), error);
+    check(engine.days().size() == 25 && engine.warehouse().medicines().size() == 35,
+          QStringLiteral("Максимальные N, M, K должны поддерживаться"));
+    for (int day = 1; day < engine.days().size(); ++day) {
+        for (int load : engine.days()[day].courierLoads) {
+            check(load >= 7 && load <= 15,
+                  QStringLiteral("В большой модели курьерская нагрузка остаётся допустимой"));
+        }
+    }
+}
+
 int main(int argc, char *argv[])
 {
     QCoreApplication app(argc, argv);
     testParsing();
     testWarehouse();
+    testReorderWithStockBelowThresholdAndGoodsInTransit();
+    testRandomDemandForUnavailableMedicine();
     testRunAndOptimization();
     testInsufficientStock();
+    testPlannedPurchasesAsOneOrder();
+    testFailedDayRestoresStock();
+    testTooManyPlannedDeliveries();
     testMarkupAndExpiryBoundary();
     testPartialOrder();
+    testDocumentedExample();
+    testLargeMoneyKeepsKopecks();
+    testMaximumConfiguration();
     QTextStream(stdout) << "Все проверки бэкенда прошли." << Qt::endl;
     return EXIT_SUCCESS;
 }
