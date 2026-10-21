@@ -1,14 +1,10 @@
-QT += widgets
-
+QT += widgets printsupport
 CONFIG += c++17
-
-# You can make your code fail to compile if it uses deprecated APIs.
-# In order to do so, uncomment the following line.
-#DEFINES += QT_DISABLE_DEPRECATED_BEFORE=0x060000    # disables all the APIs deprecated before Qt 6.0.0
 
 SOURCES += \
     main.cpp \
     mainwindow.cpp \
+    optimizationworker.cpp \
     warehouse.cpp \
     simulationengine.cpp \
     simulationrun.cpp \
@@ -16,14 +12,20 @@ SOURCES += \
 
 HEADERS += \
     mainwindow.h \
+    optimizationworker.h \
     pharmacytypes.h \
     warehouse.h \
     simulationengine.h
 
-FORMS += \
-    mainwindow.ui
+FORMS += mainwindow.ui
+RESOURCES += resources.qrc
 
-# Default rules for deployment.
+# Windows EXE icon intentionally disabled for compatibility with Qt Creator MinGW / MSVC.
+# The application window icon is still loaded from :/icons/brand_mark.png.
+# A corrected square assets/app.ico is provided for optional future release builds.
+# To embed it into the EXE, uncomment only after verifying your toolchain:
+# win32:RC_ICONS = assets/app.ico
+
 qnx: target.path = /tmp/$${TARGET}/bin
 else: unix:!android: target.path = /opt/$${TARGET}/bin
 !isEmpty(target.path): INSTALLS += target

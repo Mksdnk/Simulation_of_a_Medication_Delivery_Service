@@ -98,6 +98,7 @@ struct SupplyRequest {
     int orderedDay = 0;
     int arrivalDay = 0;
     bool received = false;
+    bool delayed = false;
 };
 
 struct ExpiredItem {
@@ -121,10 +122,20 @@ struct DayResult {
     QVector<SupplyRequest> receivedSupplies;
     QVector<SupplyRequest> newSupplyRequests;
     QVector<ExpiredItem> expired;
+    QVector<ExpiredItem> damaged;
     QVector<StockStatus> stock;
     qint64 revenueKopecks = 0;
     qint64 soldWholesaleKopecks = 0;
     qint64 writeOffKopecks = 0;
+    qint64 damageCostKopecks = 0;
+    qint64 courierCostKopecks = 0;
+    int courierIncidents = 0;
+    qint64 courierIncidentCostKopecks = 0;
+    qint64 fixedCostKopecks = 0;
+    qint64 vatOutputKopecks = 0;
+    qint64 vatInputCreditKopecks = 0;
+    qint64 vatPayableKopecks = 0;
+    qint64 profitTaxKopecks = 0;
     qint64 netProfitKopecks = 0;
 };
 
@@ -134,6 +145,16 @@ struct SimulationSettings {
     QDate startDate;
     double markupPercent = 0;
     double cardDiscountPercent = 0;
+    qint64 courierCostPerDeliveryKopecks = 0;
+    qint64 dailyFixedCostKopecks = 0;
+    qint64 courierIncidentCostKopecks = 0;
+    double profitTaxPercent = 0;
+    // Russian 2026 tax profiles are simplified scenarios, not tax accounting.
+    QString taxRegime = QStringLiteral("scenario");
+    QString vatMode = QStringLiteral("none");
+    double supplierDelayChancePercent = 0;
+    double courierIncidentChancePercent = 0;
+    double stockDamageChancePercent = 0;
     quint32 seed = 1;
 };
 

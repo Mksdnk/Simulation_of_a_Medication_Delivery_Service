@@ -151,6 +151,11 @@ bool SimulationEngine::stepDay(QString *error)
     day.expired = warehouse_.expire(date);
     for (const ExpiredItem &item : day.expired) day.writeOffKopecks += item.lossKopecks;
     day.receivedSupplies = warehouse_.receive(dayNumber, date);
+    day.damaged = warehouse_.damageRandomStock(random_, settings_.stockDamageChancePercent);
+    for (const ExpiredItem &item : day.damaged) {
+        day.damageCostKopecks += item.lossKopecks;
+        day.writeOffKopecks += item.lossKopecks;
+    }
 
     // Orders accepted yesterday are delivered today. Revenue is recognized on delivery.
     for (int i = 0; i < pendingOrderIds_.size(); ++i) {
@@ -164,6 +169,14 @@ bool SimulationEngine::stepDay(QString *error)
         day.soldWholesaleKopecks += order.wholesaleCostKopecks;
     }
     pendingOrderIds_.clear();
+
+    if (settings_.courierIncidentChancePercent > 0) {
+        std::bernoulli_distribution incident(settings_.courierIncidentChancePercent / 100.0);
+        for (int i = 0; i < day.deliveredOrderIds.size(); ++i)
+            if (incident(random_)) ++day.courierIncidents;
+        day.courierIncidentCostKopecks = static_cast<qint64>(day.courierIncidents) *
+                                        settings_.courierIncidentCostKopecks;
+    }
 
     if (dayNumber < settings_.days) {
         for (const Customer &customer : customers_) {
@@ -229,10 +242,48 @@ bool SimulationEngine::stepDay(QString *error)
         }
     }
 
-    day.newSupplyRequests = warehouse_.requestSupplies(dayNumber, random_);
+    day.newSupplyRequests = warehouse_.requestSupplies(dayNumber, random_,
+                                                       settings_.supplierDelayChancePercent);
 
-    day.netProfitKopecks = day.revenueKopecks - day.soldWholesaleKopecks -
-                            day.writeOffKopecks;
+    day.courierCostKopecks = static_cast<qint64>(day.deliveredOrderIds.size()) *
+                             settings_.courierCostPerDeliveryKopecks;
+    day.fixedCostKopecks = settings_.dailyFixedCostKopecks;
+    const qint64 operatingProfit = day.revenueKopecks - day.soldWholesaleKopecks -
+                                    day.writeOffKopecks - day.courierCostKopecks -
+                                    day.fixedCostKopecks - day.courierIncidentCostKopecks;
+    // Educational Russian tax profiles. Prices are treated as VAT-inclusive.
+    // This allocates input VAT to sold goods and excludes real invoice/payment timing.
+    double vatRate = 0;
+    if (settings_.vatMode == QLatin1String("medicine10")) vatRate = 10;
+    if (settings_.vatMode == QLatin1String("standard22")) vatRate = 22;
+    if (settings_.vatMode == QLatin1String("usn5")) vatRate = 5;
+    if (settings_.vatMode == QLatin1String("usn7")) vatRate = 7;
+    if (vatRate > 0) {
+        day.vatOutputKopecks = static_cast<qint64>(std::llround(
+            day.revenueKopecks * (vatRate / (100.0L + vatRate))));
+        if (settings_.vatMode == QLatin1String("medicine10") ||
+            settings_.vatMode == QLatin1String("standard22")) {
+            // Assumption: purchased medicine prices contain 10% input VAT.
+            day.vatInputCreditKopecks = static_cast<qint64>(std::llround(
+                day.soldWholesaleKopecks * (10.0L / 110.0L)));
+        }
+        day.vatPayableKopecks = std::max<qint64>(0,
+            day.vatOutputKopecks - day.vatInputCreditKopecks);
+    }
+    const qint64 profitAfterVat = operatingProfit - day.vatPayableKopecks;
+    double incomeRate = settings_.profitTaxPercent;
+    qint64 taxBase = std::max<qint64>(0, profitAfterVat);
+    if (settings_.taxRegime == QLatin1String("usn_income")) {
+        incomeRate = 6;
+        taxBase = std::max<qint64>(0, day.revenueKopecks - day.vatOutputKopecks);
+    } else if (settings_.taxRegime == QLatin1String("usn_income_expenses")) {
+        incomeRate = 15;
+    } else if (settings_.taxRegime == QLatin1String("osno")) {
+        incomeRate = 25;
+    }
+    day.profitTaxKopecks = static_cast<qint64>(std::llround(
+        taxBase * (incomeRate / 100.0L)));
+    day.netProfitKopecks = profitAfterVat - day.profitTaxKopecks;
     day.stock = warehouse_.stock(date);
     days_.push_back(day);
     ++nextDay_;
