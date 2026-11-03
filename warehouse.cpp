@@ -65,8 +65,9 @@ QVector<SupplyRequest> Warehouse::requestSupplies(int day, std::mt19937 &random)
         for (const SupplyRequest &request : supplyRequests_) {
             if (!request.received && request.medicineId == item.id) incoming += request.quantity;
         }
-        const int projected = available(item.id, QDate()) + incoming;
-        if (projected >= item.reorderThreshold) continue;
+        const int current = available(item.id, QDate());
+        if (current >= item.reorderThreshold) continue;
+        const int projected = current + incoming;
         const int quantity = item.targetStock - projected;
         if (quantity <= 0) continue;
         SupplyRequest request;
