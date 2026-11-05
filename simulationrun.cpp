@@ -33,7 +33,7 @@ void SimulationEngine::allocateAndPrice(Order *order, const QDate &date)
 
 Order SimulationEngine::makePlannedOrder(int day, const QDate &date,
                                          const Customer &customer,
-                                         const RegularPurchase &purchase)
+                                         const QVector<RegularPurchase> &purchases)
 {
     Order order;
     order.id = nextOrderId_++;
@@ -46,7 +46,16 @@ Order SimulationEngine::makePlannedOrder(int day, const QDate &date,
     order.address = customer.address;
     order.discountCard = customer.discountCard;
     order.regularCustomer = true;
-    order.lines.push_back({purchase.medicineId, purchase.quantity, {}});
+    QHash<int, int> lineByMedicine;
+    for (const RegularPurchase &purchase : purchases) {
+        const auto line = lineByMedicine.constFind(purchase.medicineId);
+        if (line == lineByMedicine.cend()) {
+            lineByMedicine.insert(purchase.medicineId, order.lines.size());
+            order.lines.push_back({purchase.medicineId, purchase.quantity, {}});
+        } else {
+            order.lines[line.value()].requestedQuantity += purchase.quantity;
+        }
+    }
     allocateAndPrice(&order, date);
     return order;
 }
@@ -156,14 +165,17 @@ bool SimulationEngine::stepDay(QString *error)
 
     if (dayNumber < settings_.days) {
         for (const Customer &customer : customers_) {
+            QVector<RegularPurchase> duePurchases;
             for (const RegularPurchase &purchase : customer.regularPurchases) {
                 if (dayNumber < purchase.firstDay ||
                     (dayNumber - purchase.firstDay) % purchase.everyDays != 0) continue;
-                Order order = makePlannedOrder(dayNumber, date, customer, purchase);
-                day.acceptedOrderIds.push_back(order.id);
-                if (order.fulfilledQuantity() > 0) pendingOrderIds_.push_back(order.id);
-                orders_.push_back(order);
+                duePurchases.push_back(purchase);
             }
+            if (duePurchases.isEmpty()) continue;
+            Order order = makePlannedOrder(dayNumber, date, customer, duePurchases);
+            day.acceptedOrderIds.push_back(order.id);
+            if (order.fulfilledQuantity() > 0) pendingOrderIds_.push_back(order.id);
+            orders_.push_back(order);
         }
         const int maximum = 15 * settings_.couriers;
         if (pendingOrderIds_.size() > maximum) {

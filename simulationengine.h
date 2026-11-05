@@ -46,7 +46,7 @@ public:
 private:
     bool makeRandomOrder(int day, const QDate &date, Order *order);
     Order makePlannedOrder(int day, const QDate &date, const Customer &customer,
-                           const RegularPurchase &purchase);
+                           const QVector<RegularPurchase> &purchases);
     void allocateAndPrice(Order *order, const QDate &date);
     void resetRun();
     void setError(QString *error, const QString &message) const;
