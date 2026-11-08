@@ -140,6 +140,9 @@ bool SimulationEngine::stepDay(QString *error)
         return false;
     }
 
+    // A failed day must not expose orders or stock changes that were never committed.
+    const SimulationEngine beforeDay = *this;
+
     const int dayNumber = nextDay_;
     const QDate date = settings_.startDate.addDays(dayNumber - 1);
     DayResult day;
@@ -179,9 +182,10 @@ bool SimulationEngine::stepDay(QString *error)
         }
         const int maximum = 15 * settings_.couriers;
         if (pendingOrderIds_.size() > maximum) {
-            failed_ = true;
             setError(error, QStringLiteral("День %1: плановых доставок больше %2; курьеры не справятся")
                             .arg(dayNumber + 1).arg(maximum));
+            *this = beforeDay;
+            failed_ = true;
             return false;
         }
 
@@ -195,10 +199,11 @@ bool SimulationEngine::stepDay(QString *error)
         while (pendingOrderIds_.size() < desired) {
             Order order;
             if (!makeRandomOrder(dayNumber, date, &order)) {
-                failed_ = true;
                 setError(error, QStringLiteral("День %1: на складе недостаточно пригодных лекарств "
                                                "для нормы %2 доставок")
                                 .arg(dayNumber + 1).arg(desired));
+                *this = beforeDay;
+                failed_ = true;
                 return false;
             }
             day.acceptedOrderIds.push_back(order.id);
