@@ -105,9 +105,9 @@ bool SimulationEngine::makeRandomOrder(int day, const QDate &date, Order *order)
                 weights.push_back(0);
                 continue;
             }
-            const int available = warehouse_.available(item.id, date.addDays(1));
             const int reduced = warehouse_.discountedAvailable(item.id, date, date.addDays(1));
-            weights.push_back(available + 2.0 * reduced);
+            // Demand exists even when this medicine is out of stock.
+            weights.push_back(reduced > 0 ? 3.0 : 1.0);
         }
         bool any = false;
         for (double weight : weights) any = any || weight > 0;
@@ -119,7 +119,6 @@ bool SimulationEngine::makeRandomOrder(int day, const QDate &date, Order *order)
     }
     if (result.lines.isEmpty()) return false;
     allocateAndPrice(&result, date);
-    if (result.fulfilledQuantity() == 0) return false;
     *order = result;
     return true;
 }
@@ -196,7 +195,25 @@ bool SimulationEngine::stepDay(QString *error)
         std::binomial_distribution<int> extraOrders(8 * settings_.couriers, probability);
         const int desired = std::max(static_cast<int>(pendingOrderIds_.size()),
                                      7 * settings_.couriers + extraOrders(random_));
+        int generatedOrders = 0;
+        const int attemptLimit = std::max(1000, desired * 100);
         while (pendingOrderIds_.size() < desired) {
+            bool stockAvailable = false;
+            for (const Medicine &item : initialMedicines_) {
+                if (warehouse_.available(item.id, date.addDays(1)) > 0) {
+                    stockAvailable = true;
+                    break;
+                }
+            }
+            if (!stockAvailable || generatedOrders >= attemptLimit) {
+                setError(error, QStringLiteral("День %1: на складе недостаточно пригодных лекарств "
+                                               "для нормы %2 доставок")
+                                .arg(dayNumber + 1).arg(desired));
+                *this = beforeDay;
+                failed_ = true;
+                return false;
+            }
+            ++generatedOrders;
             Order order;
             if (!makeRandomOrder(dayNumber, date, &order)) {
                 setError(error, QStringLiteral("День %1: на складе недостаточно пригодных лекарств "
@@ -207,7 +224,7 @@ bool SimulationEngine::stepDay(QString *error)
                 return false;
             }
             day.acceptedOrderIds.push_back(order.id);
-            pendingOrderIds_.push_back(order.id);
+            if (order.fulfilledQuantity() > 0) pendingOrderIds_.push_back(order.id);
             orders_.push_back(order);
         }
     }
