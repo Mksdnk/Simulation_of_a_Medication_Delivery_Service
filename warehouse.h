@@ -26,6 +26,7 @@ public:
     int discountedAvailable(int medicineId, const QDate &priceDate,
                             const QDate &deliveryDate) const;
     QVector<StockStatus> stock(const QDate &date) const;
+    QVector<StockBatch> batches(const QDate &date) const;
 
 private:
     QVector<Medicine> medicines_;

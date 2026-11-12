@@ -154,4 +154,15 @@ QVector<StockStatus> Warehouse::stock(const QDate &date) const
     return result;
 }
 
+QVector<StockBatch> Warehouse::batches(const QDate &date) const
+{
+    QVector<StockBatch> result;
+    for (const Medicine &item : medicines_) {
+        for (const StockBatch &batch : batches_.value(item.id)) {
+            if (batch.quantity > 0 && batch.expiresOn >= date) result.push_back(batch);
+        }
+    }
+    return result;
+}
+
 } // namespace Pharmacy

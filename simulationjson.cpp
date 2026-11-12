@@ -10,7 +10,7 @@ namespace {
 
 QJsonValue money(qint64 kopecks)
 {
-    return QJsonValue(static_cast<double>(kopecks));
+    return QJsonValue(kopecks);
 }
 
 QString channelName(OrderChannel channel)
@@ -184,6 +184,16 @@ QJsonObject SimulationEngine::resultToJson() const
     root.insert(QStringLiteral("currentStock"),
                 stockArray(days_.isEmpty() ? warehouse_.stock(settings_.startDate)
                                            : days_.last().stock));
+    QJsonArray currentBatches;
+    const QDate stockDate = days_.isEmpty() ? settings_.startDate : days_.last().date;
+    for (const StockBatch &batch : warehouse_.batches(stockDate)) {
+        currentBatches.append(QJsonObject{
+            {QStringLiteral("medicineId"), batch.medicineId},
+            {QStringLiteral("quantity"), batch.quantity},
+            {QStringLiteral("expiresOn"), batch.expiresOn.toString(Qt::ISODate)}
+        });
+    }
+    root.insert(QStringLiteral("currentBatches"), currentBatches);
 
     QJsonArray requests;
     for (const SupplyRequest &request : warehouse_.supplyRequests()) requests.append(supplyJson(request));
