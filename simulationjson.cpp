@@ -225,8 +225,7 @@ bool SimulationEngine::optimize(OptimizationResult *result, QString *error) cons
         return false;
     }
 
-    // A finite experimental domain is necessary: guaranteed 7M demand means that
-    // an unbounded markup search has no meaningful global maximum.
+
     OptimizationResult best;
     best.markupFrom = 0;
     best.markupTo = 100;

@@ -45,7 +45,7 @@ struct Customer {
 
 struct AllocatedPart {
     int quantity = 0;
-    qint64 unitRetailKopecks = 0; // After markup and possible half-price markdown, before discounts.
+    qint64 unitRetailKopecks = 0;
     qint64 unitWholesaleKopecks = 0;
     QDate expiresOn;
     bool markedDown = false;
@@ -68,7 +68,7 @@ struct Order {
     int id = 0;
     int placedDay = 0;
     int deliveryDay = 0;
-    int customerId = 0; // Zero means a generated, non-registered buyer.
+    int customerId = 0;
     OrderChannel channel = OrderChannel::Phone;
     QString surname;
     QString phone;
@@ -81,7 +81,7 @@ struct Order {
     qint64 discountKopecks = 0;
     qint64 totalKopecks = 0;
     qint64 wholesaleCostKopecks = 0;
-    int courierId = 0; // Zero until delivery; zero for an unfulfilled order.
+    int courierId = 0;
 
     int fulfilledQuantity() const
     {

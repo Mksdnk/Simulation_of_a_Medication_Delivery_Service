@@ -106,7 +106,6 @@ bool SimulationEngine::makeRandomOrder(int day, const QDate &date, Order *order)
                 continue;
             }
             const int reduced = warehouse_.discountedAvailable(item.id, date, date.addDays(1));
-            // Demand exists even when this medicine is out of stock.
             weights.push_back(reduced > 0 ? 3.0 : 1.0);
         }
         bool any = false;
@@ -139,7 +138,6 @@ bool SimulationEngine::stepDay(QString *error)
         return false;
     }
 
-    // A failed day must not expose orders or stock changes that were never committed.
     const SimulationEngine beforeDay = *this;
 
     const int dayNumber = nextDay_;
@@ -152,7 +150,6 @@ bool SimulationEngine::stepDay(QString *error)
     for (const ExpiredItem &item : day.expired) day.writeOffKopecks += item.lossKopecks;
     day.receivedSupplies = warehouse_.receive(dayNumber, date);
 
-    // Orders accepted yesterday are delivered today. Revenue is recognized on delivery.
     for (int i = 0; i < pendingOrderIds_.size(); ++i) {
         const int orderId = pendingOrderIds_[i];
         Order &order = orders_[orderId - 1];
@@ -188,8 +185,6 @@ bool SimulationEngine::stepDay(QString *error)
             return false;
         }
 
-        // Each extra delivery is a Bernoulli trial. Markup changes its probability,
-        // while the fixed 7M base keeps every courier within the required workload.
         const double probability = std::max(0.0, std::min(1.0,
                                                    1.0 - settings_.markupPercent / 100.0));
         std::binomial_distribution<int> extraOrders(8 * settings_.couriers, probability);
