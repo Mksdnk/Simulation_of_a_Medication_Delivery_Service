@@ -8,6 +8,8 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QTextStream>
+#include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <random>
 
@@ -516,6 +518,129 @@ static void testMaximumConfiguration()
     }
 }
 
+static void testScenarioExpenses()
+{
+    QJsonObject config = validConfig();
+    config.insert(QStringLiteral("courierCostPerDeliveryKopecks"), 12000);
+    config.insert(QStringLiteral("dailyFixedCostKopecks"), 40000);
+    config.insert(QStringLiteral("profitTaxPercent"), 10);
+    SimulationEngine engine;
+    QString error;
+    check(engine.loadFromJson(asBytes(config), &error) && engine.runAll(&error), error);
+    qint64 cost = 0;
+    for (const DayResult &day : engine.days()) {
+        const qint64 courier = static_cast<qint64>(day.deliveredOrderIds.size()) * 12000;
+        const qint64 beforeTax = day.revenueKopecks - day.soldWholesaleKopecks -
+                                 day.writeOffKopecks - courier - 40000;
+        const qint64 tax = static_cast<qint64>(std::llround(
+            std::max<qint64>(0, beforeTax) * 0.1L));
+        check(day.courierCostKopecks == courier && day.fixedCostKopecks == 40000 &&
+              day.profitTaxKopecks == tax && day.netProfitKopecks == beforeTax - tax,
+              QStringLiteral("Операционные расходы и налог"));
+        cost += courier;
+    }
+    const QJsonObject summary = engine.resultToJson().value(QStringLiteral("summary")).toObject();
+    check(summary.value(QStringLiteral("courierCostKopecks")).toInteger() == cost,
+          QStringLiteral("Сумма расходов на доставку в JSON"));
+    QJsonObject invalid = config;
+    invalid.insert(QStringLiteral("profitTaxPercent"), 101);
+    check(!engine.loadFromJson(asBytes(invalid), &error),
+          QStringLiteral("Неверная ставка не должна приниматься"));
+}
+
+static void testSupplierDisruption()
+{
+    Warehouse warehouse;
+    Medicine medicine;
+    medicine.id = 1;
+    medicine.wholesalePriceKopecks = 10000;
+    medicine.reorderThreshold = 20;
+    medicine.targetStock = 100;
+    warehouse.reset({medicine}, {});
+    std::mt19937 random(12345);
+    const QVector<SupplyRequest> requests = warehouse.requestSupplies(1, random, 100);
+    check(requests.size() == 1 && requests[0].quantity == 100 && requests[0].delayed &&
+          requests[0].arrivalDay >= 3 && requests[0].arrivalDay <= 7,
+          QStringLiteral("При 100% вероятности поставщик всегда задерживает заявку"));
+}
+
+static void testRussianTaxProfiles()
+{
+    QString error;
+    QJsonObject config = validConfig();
+    config.insert(QStringLiteral("taxRegime"), QStringLiteral("usn_income"));
+    config.insert(QStringLiteral("vatMode"), QStringLiteral("usn5"));
+    SimulationEngine usn;
+    check(usn.loadFromJson(asBytes(config), &error) && usn.runAll(&error), error);
+    for (const DayResult &day : usn.days()) {
+        const qint64 outputVat = static_cast<qint64>(std::llround(
+            day.revenueKopecks * (5.0L / 105.0L)));
+        const qint64 usnTax = static_cast<qint64>(std::llround(
+            (day.revenueKopecks - outputVat) * 0.06L));
+        check(day.vatOutputKopecks == outputVat && day.vatInputCreditKopecks == 0 &&
+              day.vatPayableKopecks == outputVat && day.profitTaxKopecks == usnTax,
+              QStringLiteral("УСН 6% с НДС 5% без входящего вычета"));
+    }
+
+    config.insert(QStringLiteral("taxRegime"), QStringLiteral("osno"));
+    config.insert(QStringLiteral("vatMode"), QStringLiteral("medicine10"));
+    SimulationEngine osno;
+    check(osno.loadFromJson(asBytes(config), &error) && osno.runAll(&error), error);
+    for (const DayResult &day : osno.days()) {
+        const qint64 vatOutput = static_cast<qint64>(std::llround(
+            day.revenueKopecks * (10.0L / 110.0L)));
+        const qint64 vatInput = static_cast<qint64>(std::llround(
+            day.soldWholesaleKopecks * (10.0L / 110.0L)));
+        const qint64 vatDue = std::max<qint64>(0, vatOutput - vatInput);
+        const qint64 beforeTax = day.revenueKopecks - day.soldWholesaleKopecks -
+                                 day.writeOffKopecks - vatDue;
+        const qint64 expected = static_cast<qint64>(std::llround(
+            std::max<qint64>(0, beforeTax) * 0.25L));
+        check(day.vatOutputKopecks == vatOutput &&
+              day.vatInputCreditKopecks == vatInput &&
+              day.vatPayableKopecks == vatDue && day.profitTaxKopecks == expected,
+              QStringLiteral("ОСНО 25% и оценочный НДС 10% на лекарства"));
+    }
+
+    config.insert(QStringLiteral("taxRegime"), QStringLiteral("unknown"));
+    check(!osno.loadFromJson(asBytes(config), &error) && error.contains(QStringLiteral("taxRegime")),
+          QStringLiteral("Запрет неизвестного налогового режима"));
+    config.insert(QStringLiteral("taxRegime"), QStringLiteral("osno"));
+    config.insert(QStringLiteral("vatMode"), QStringLiteral("usn7"));
+    check(!osno.loadFromJson(asBytes(config), &error) && error.contains(QStringLiteral("vatMode")),
+          QStringLiteral("Специальные ставки НДС УСН запрещены для ОСНО"));
+}
+
+static void testUnexpectedProblems()
+{
+    Warehouse warehouse;
+    Medicine medicine;
+    medicine.id = 1;
+    medicine.wholesalePriceKopecks = 17000;
+    QHash<int, QVector<StockBatch>> initial;
+    initial.insert(1, {StockBatch{1, 40, QDate(2028, 1, 1)}});
+    warehouse.reset({medicine}, initial);
+    std::mt19937 random(123);
+    const auto damaged = warehouse.damageRandomStock(random, 100);
+    check(damaged.size() == 1 && damaged[0].quantity >= 1 && damaged[0].quantity <= 5 &&
+          damaged[0].lossKopecks == damaged[0].quantity * 17000 &&
+          warehouse.available(1, QDate()) == 40 - damaged[0].quantity,
+          QStringLiteral("Порча склада уменьшает запас и формирует материальную потерю"));
+
+    QJsonObject config = validConfig();
+    config.insert(QStringLiteral("courierIncidentChancePercent"), 100);
+    config.insert(QStringLiteral("courierIncidentCostKopecks"), 30000);
+    SimulationEngine engine;
+    QString error;
+    check(engine.loadFromJson(asBytes(config), &error) && engine.runAll(&error), error);
+    for (const DayResult &day : engine.days()) {
+        check(day.courierIncidents == day.deliveredOrderIds.size() &&
+              day.courierIncidentCostKopecks ==
+                  static_cast<qint64>(day.courierIncidents) * 30000,
+              QStringLiteral("Проблема курьера при 100% вероятности увеличивает расходы"));
+    }
+}
+
 int main(int argc, char *argv[])
 {
     QCoreApplication app(argc, argv);
@@ -533,6 +658,10 @@ int main(int argc, char *argv[])
     testDocumentedExample();
     testLargeMoneyKeepsKopecks();
     testMaximumConfiguration();
+    testScenarioExpenses();
+    testSupplierDisruption();
+    testRussianTaxProfiles();
+    testUnexpectedProblems();
     QTextStream(stdout) << "Все проверки бэкенда прошли." << Qt::endl;
     return EXIT_SUCCESS;
 }

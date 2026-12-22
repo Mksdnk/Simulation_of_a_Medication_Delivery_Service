@@ -41,6 +41,34 @@ QVector<ExpiredItem> Warehouse::expire(const QDate &date)
     return expired;
 }
 
+QVector<ExpiredItem> Warehouse::damageRandomStock(std::mt19937 &random,
+                                                    double chancePercent)
+{
+    if (chancePercent <= 0) return {};
+    std::bernoulli_distribution incident(chancePercent / 100.0);
+    if (!incident(random)) return {};
+    QVector<int> candidates;
+    for (const Medicine &medicine : medicines_)
+        if (available(medicine.id, QDate()) > 0) candidates.push_back(medicine.id);
+    if (candidates.isEmpty()) return {};
+    std::uniform_int_distribution<int> select(0, candidates.size() - 1);
+    const int id = candidates[select(random)];
+    auto &batches = batches_[id];
+    auto it = std::find_if(batches.begin(), batches.end(), [](const StockBatch &batch) {
+        return batch.quantity > 0;
+    });
+    if (it == batches.end()) return {};
+    std::uniform_int_distribution<int> affected(1, std::min(5, it->quantity));
+    const int count = affected(random);
+    it->quantity -= count;
+    const Medicine *medicineInfo = medicine(id);
+    const qint64 loss = medicineInfo ? count * medicineInfo->wholesalePriceKopecks : 0;
+    batches.erase(std::remove_if(batches.begin(), batches.end(), [](const StockBatch &batch) {
+        return batch.quantity == 0;
+    }), batches.end());
+    return {{id, count, loss}};
+}
+
 QVector<SupplyRequest> Warehouse::receive(int day, const QDate &date)
 {
     QVector<SupplyRequest> received;
@@ -56,9 +84,12 @@ QVector<SupplyRequest> Warehouse::receive(int day, const QDate &date)
     return received;
 }
 
-QVector<SupplyRequest> Warehouse::requestSupplies(int day, std::mt19937 &random)
+QVector<SupplyRequest> Warehouse::requestSupplies(int day, std::mt19937 &random,
+                                                  double delayChancePercent)
 {
     std::uniform_int_distribution<int> deliveryDays(1, 3);
+    std::bernoulli_distribution unexpectedDelay(delayChancePercent / 100.0);
+    std::uniform_int_distribution<int> extraDays(1, 3);
     QVector<SupplyRequest> created;
     for (const Medicine &item : medicines_) {
         int incoming = 0;
@@ -76,6 +107,10 @@ QVector<SupplyRequest> Warehouse::requestSupplies(int day, std::mt19937 &random)
         request.quantity = quantity;
         request.orderedDay = day;
         request.arrivalDay = day + deliveryDays(random);
+        if (delayChancePercent > 0 && unexpectedDelay(random)) {
+            request.delayed = true;
+            request.arrivalDay += extraDays(random);
+        }
         supplyRequests_.push_back(request);
         created.push_back(request);
     }

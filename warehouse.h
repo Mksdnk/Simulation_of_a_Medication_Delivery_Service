@@ -17,8 +17,10 @@ public:
     const Medicine *medicine(int id) const;
 
     QVector<ExpiredItem> expire(const QDate &date);
+    QVector<ExpiredItem> damageRandomStock(std::mt19937 &random, double chancePercent);
     QVector<SupplyRequest> receive(int day, const QDate &date);
-    QVector<SupplyRequest> requestSupplies(int day, std::mt19937 &random);
+    QVector<SupplyRequest> requestSupplies(int day, std::mt19937 &random,
+                                           double delayChancePercent = 0);
     QVector<AllocatedPart> allocate(int medicineId, int requested, const QDate &priceDate,
                                     const QDate &deliveryDate, double markupPercent);
 

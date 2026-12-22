@@ -1,0 +1,10 @@
+release/main.o
+release/mainwindow.o
+release/warehouse.o
+release/simulationengine.o
+release/simulationrun.o
+release/simulationjson.o
+release/warehouse3dview.o
+release/qrc_resources.o
+release/moc_mainwindow.o
+release/moc_warehouse3dview.o

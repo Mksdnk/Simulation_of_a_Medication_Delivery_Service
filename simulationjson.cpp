@@ -31,7 +31,8 @@ QJsonObject supplyJson(const SupplyRequest &request)
             {QStringLiteral("quantity"), request.quantity},
             {QStringLiteral("orderedDay"), request.orderedDay},
             {QStringLiteral("arrivalDay"), request.arrivalDay},
-            {QStringLiteral("received"), request.received}};
+            {QStringLiteral("received"), request.received},
+            {QStringLiteral("delayed"), request.delayed}};
 }
 
 QJsonArray intArray(const QVector<int> &values)
@@ -71,6 +72,15 @@ QJsonObject SimulationEngine::resultToJson() const
         {QStringLiteral("startDate"), settings_.startDate.toString(Qt::ISODate)},
         {QStringLiteral("markupPercent"), settings_.markupPercent},
         {QStringLiteral("cardDiscountPercent"), settings_.cardDiscountPercent},
+        {QStringLiteral("courierCostPerDeliveryKopecks"), money(settings_.courierCostPerDeliveryKopecks)},
+        {QStringLiteral("dailyFixedCostKopecks"), money(settings_.dailyFixedCostKopecks)},
+        {QStringLiteral("courierIncidentCostKopecks"), money(settings_.courierIncidentCostKopecks)},
+        {QStringLiteral("profitTaxPercent"), settings_.profitTaxPercent},
+        {QStringLiteral("taxRegime"), settings_.taxRegime},
+        {QStringLiteral("vatMode"), settings_.vatMode},
+        {QStringLiteral("supplierDelayChancePercent"), settings_.supplierDelayChancePercent},
+        {QStringLiteral("courierIncidentChancePercent"), settings_.courierIncidentChancePercent},
+        {QStringLiteral("stockDamageChancePercent"), settings_.stockDamageChancePercent},
         {QStringLiteral("seed"), static_cast<double>(settings_.seed)}
     });
 
@@ -143,6 +153,15 @@ QJsonObject SimulationEngine::resultToJson() const
     QJsonArray days;
     qint64 revenue = 0;
     qint64 soldWholesale = 0;
+    qint64 courierCosts = 0;
+    qint64 fixedCosts = 0;
+    qint64 incidentCosts = 0;
+    qint64 damageCosts = 0;
+    int incidentCount = 0;
+    qint64 taxes = 0;
+    qint64 vatOutput = 0;
+    qint64 vatInput = 0;
+    qint64 vatPayable = 0;
     int deliveredCount = 0;
     int peakDeliveries = 0;
     QVector<int> courierTotals(settings_.couriers, 0);
@@ -150,6 +169,14 @@ QJsonObject SimulationEngine::resultToJson() const
         QJsonArray expired;
         for (const ExpiredItem &item : day.expired) {
             expired.append(QJsonObject{
+                {QStringLiteral("medicineId"), item.medicineId},
+                {QStringLiteral("quantity"), item.quantity},
+                {QStringLiteral("lossKopecks"), money(item.lossKopecks)}
+            });
+        }
+        QJsonArray damaged;
+        for (const ExpiredItem &item : day.damaged) {
+            damaged.append(QJsonObject{
                 {QStringLiteral("medicineId"), item.medicineId},
                 {QStringLiteral("quantity"), item.quantity},
                 {QStringLiteral("lossKopecks"), money(item.lossKopecks)}
@@ -168,14 +195,33 @@ QJsonObject SimulationEngine::resultToJson() const
             {QStringLiteral("receivedSupplies"), received},
             {QStringLiteral("newSupplyRequests"), requested},
             {QStringLiteral("expired"), expired},
+            {QStringLiteral("damaged"), damaged},
             {QStringLiteral("stock"), stockArray(day.stock)},
             {QStringLiteral("revenueKopecks"), money(day.revenueKopecks)},
             {QStringLiteral("soldWholesaleKopecks"), money(day.soldWholesaleKopecks)},
             {QStringLiteral("writeOffKopecks"), money(day.writeOffKopecks)},
+            {QStringLiteral("damageCostKopecks"), money(day.damageCostKopecks)},
+            {QStringLiteral("courierCostKopecks"), money(day.courierCostKopecks)},
+            {QStringLiteral("courierIncidents"), day.courierIncidents},
+            {QStringLiteral("courierIncidentCostKopecks"), money(day.courierIncidentCostKopecks)},
+            {QStringLiteral("fixedCostKopecks"), money(day.fixedCostKopecks)},
+            {QStringLiteral("vatOutputKopecks"), money(day.vatOutputKopecks)},
+            {QStringLiteral("vatInputCreditKopecks"), money(day.vatInputCreditKopecks)},
+            {QStringLiteral("vatPayableKopecks"), money(day.vatPayableKopecks)},
+            {QStringLiteral("profitTaxKopecks"), money(day.profitTaxKopecks)},
             {QStringLiteral("netProfitKopecks"), money(day.netProfitKopecks)}
         });
         revenue += day.revenueKopecks;
         soldWholesale += day.soldWholesaleKopecks;
+        courierCosts += day.courierCostKopecks;
+        fixedCosts += day.fixedCostKopecks;
+        incidentCosts += day.courierIncidentCostKopecks;
+        damageCosts += day.damageCostKopecks;
+        incidentCount += day.courierIncidents;
+        taxes += day.profitTaxKopecks;
+        vatOutput += day.vatOutputKopecks;
+        vatInput += day.vatInputCreditKopecks;
+        vatPayable += day.vatPayableKopecks;
         deliveredCount += day.deliveredOrderIds.size();
         peakDeliveries = std::max(peakDeliveries, static_cast<int>(day.deliveredOrderIds.size()));
         for (int i = 0; i < day.courierLoads.size(); ++i) courierTotals[i] += day.courierLoads[i];
@@ -202,6 +248,15 @@ QJsonObject SimulationEngine::resultToJson() const
         {QStringLiteral("revenueKopecks"), money(revenue)},
         {QStringLiteral("soldWholesaleKopecks"), money(soldWholesale)},
         {QStringLiteral("writeOffKopecks"), money(writeOffKopecks())},
+        {QStringLiteral("courierCostKopecks"), money(courierCosts)},
+        {QStringLiteral("fixedCostKopecks"), money(fixedCosts)},
+        {QStringLiteral("damageCostKopecks"), money(damageCosts)},
+        {QStringLiteral("courierIncidentCostKopecks"), money(incidentCosts)},
+        {QStringLiteral("courierIncidents"), incidentCount},
+        {QStringLiteral("profitTaxKopecks"), money(taxes)},
+        {QStringLiteral("vatOutputKopecks"), money(vatOutput)},
+        {QStringLiteral("vatInputCreditKopecks"), money(vatInput)},
+        {QStringLiteral("vatPayableKopecks"), money(vatPayable)},
         {QStringLiteral("netProfitKopecks"), money(netProfitKopecks())},
         {QStringLiteral("deliveredOrders"), deliveredCount},
         {QStringLiteral("partialOrders"), partialOrders},

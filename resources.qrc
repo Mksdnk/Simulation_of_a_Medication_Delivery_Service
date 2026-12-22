@@ -1,0 +1,17 @@
+<RCC>
+    <qresource prefix="/icons">
+        <file alias="brand_logo.png">assets/brand_logo.png</file>
+        <file alias="dashboard.png">assets/dashboard.png</file>
+        <file alias="medicine.png">assets/medicine.png</file>
+        <file alias="warehouse.png">assets/warehouse.png</file>
+        <file alias="customers.png">assets/customers.png</file>
+        <file alias="orders.png">assets/orders.png</file>
+        <file alias="couriers.png">assets/couriers.png</file>
+        <file alias="simulation.png">assets/simulation.png</file>
+        <file alias="finance.png">assets/finance.png</file>
+        <file alias="brand_mark.png">assets/brand_mark.png</file>
+    </qresource>
+    <qresource prefix="/examples">
+        <file alias="sample_config.json">examples/sample_config.json</file>
+    </qresource>
+</RCC>

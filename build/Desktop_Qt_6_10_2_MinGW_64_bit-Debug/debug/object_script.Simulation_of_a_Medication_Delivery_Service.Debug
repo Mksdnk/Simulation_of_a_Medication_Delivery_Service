@@ -1,0 +1,10 @@
+debug/main.o
+debug/mainwindow.o
+debug/warehouse.o
+debug/simulationengine.o
+debug/simulationrun.o
+debug/simulationjson.o
+debug/warehouse3dview.o
+debug/qrc_resources.o
+debug/moc_mainwindow.o
+debug/moc_warehouse3dview.o

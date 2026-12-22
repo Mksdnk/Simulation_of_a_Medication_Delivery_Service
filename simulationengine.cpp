@@ -116,6 +116,62 @@ bool SimulationEngine::loadFromJson(const QByteArray &json, QString *error)
         }
         settings.seed = static_cast<quint32>(seed);
     }
+    // Optional scenario expenses. Zero defaults preserve original assignments.
+    int expense = 0;
+    if (root.contains(QStringLiteral("courierCostPerDeliveryKopecks"))) {
+        if (!readInteger(root, "courierCostPerDeliveryKopecks", 0, 10000000,
+                         &expense, error, top)) return false;
+        settings.courierCostPerDeliveryKopecks = expense;
+    }
+    if (root.contains(QStringLiteral("dailyFixedCostKopecks"))) {
+        if (!readInteger(root, "dailyFixedCostKopecks", 0, 1000000000,
+                         &expense, error, top)) return false;
+        settings.dailyFixedCostKopecks = expense;
+    }
+    if (root.contains(QStringLiteral("courierIncidentCostKopecks"))) {
+        if (!readInteger(root, "courierIncidentCostKopecks", 0, 10000000,
+                         &expense, error, top)) return false;
+        settings.courierIncidentCostKopecks = expense;
+    }
+    if (root.contains(QStringLiteral("profitTaxPercent")) &&
+        !readNumber(root, "profitTaxPercent", 0, 100,
+                    &settings.profitTaxPercent, error, top)) return false;
+    if (root.contains(QStringLiteral("taxRegime"))) {
+        if (!readString(root, "taxRegime", &settings.taxRegime, error, top)) return false;
+        const QSet<QString> allowed = {QStringLiteral("scenario"),
+            QStringLiteral("usn_income"), QStringLiteral("usn_income_expenses"),
+            QStringLiteral("osno")};
+        if (!allowed.contains(settings.taxRegime)) {
+            setError(error, QStringLiteral("config.taxRegime: неизвестный налоговый режим"));
+            return false;
+        }
+    }
+    if (root.contains(QStringLiteral("vatMode"))) {
+        if (!readString(root, "vatMode", &settings.vatMode, error, top)) return false;
+        const QSet<QString> allowed = {QStringLiteral("none"), QStringLiteral("medicine10"),
+            QStringLiteral("standard22"), QStringLiteral("usn5"), QStringLiteral("usn7")};
+        if (!allowed.contains(settings.vatMode)) {
+            setError(error, QStringLiteral("config.vatMode: неизвестный режим НДС"));
+            return false;
+        }
+    }
+    if ((settings.vatMode == QLatin1String("usn5") ||
+         settings.vatMode == QLatin1String("usn7")) &&
+        settings.taxRegime != QLatin1String("usn_income") &&
+        settings.taxRegime != QLatin1String("usn_income_expenses")) {
+        setError(error, QStringLiteral("config.vatMode: специальные ставки НДС 5%/7% "
+                                       "доступны только для сценария УСН"));
+        return false;
+    }
+    if (root.contains(QStringLiteral("supplierDelayChancePercent")) &&
+        !readNumber(root, "supplierDelayChancePercent", 0, 100,
+                    &settings.supplierDelayChancePercent, error, top)) return false;
+    if (root.contains(QStringLiteral("courierIncidentChancePercent")) &&
+        !readNumber(root, "courierIncidentChancePercent", 0, 100,
+                    &settings.courierIncidentChancePercent, error, top)) return false;
+    if (root.contains(QStringLiteral("stockDamageChancePercent")) &&
+        !readNumber(root, "stockDamageChancePercent", 0, 100,
+                    &settings.stockDamageChancePercent, error, top)) return false;
 
     QJsonArray medicineJson;
     if (!readArray(root, "medicines", &medicineJson, error, top)) return false;
